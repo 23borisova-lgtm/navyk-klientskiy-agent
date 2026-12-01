@@ -2,7 +2,8 @@
   "_комментарий": "Права агента. Запуск идёт в режиме dontAsk: разрешено РОВНО то, что перечислено в allow. Без этого файла служба будет зелёной, а агент не сможет ни ответить, ни передать заявку — он молча упрётся в запрос разрешения, отвечать на который некому. Пути в правилах пишутся с двойным слэшем: Read(//opt/...), иначе правило игнорируется.",
   "enabledPlugins": {
     "tg@__MKT_NAME__": true,
-    "max@__MKT_NAME__": true
+    "max@__MKT_NAME__": true,
+    "vk@__MKT_NAME__": true
   },
   "permissions": {
     "allow": [
@@ -12,6 +13,8 @@
       "mcp__plugin_max_max__reply",
       "mcp__plugin_max_max__typing",
       "mcp__plugin_max_max__download_attachment",
+      "mcp__plugin_vk_vk__reply",
+      "mcp__plugin_vk_vk__typing",
       "Read(//opt/__SLUG__/**)",
       "Grep",
       "Glob",

@@ -3,10 +3,13 @@
 # Ничего не меняет. Токены не печатает.
 TG_DIR="/root/.claude/channels/__SLUG__-tg"
 MAX_DIR="/root/.claude/channels/__SLUG__-max"
+VK_DIR="/root/.claude/channels/__SLUG__-vk"
 SERVICE="__SLUG__-channels"
-ok=0; bad=0
+ok=0; bad=0; warn=0
 yes() { echo "  ✅ $*"; ok=$((ok+1)); }
 no()  { echo "  ❌ $*"; bad=$((bad+1)); }
+hm()  { echo "  ⚠️  $*"; warn=$((warn+1)); }
+envv() { grep -m1 "^$1=" "$2" 2>/dev/null | cut -d= -f2- | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/"; }
 
 echo "0. Токен подписки"
 if [[ -s "__OAUTH_FILE__" ]]; then yes "токен подписки на месте"; else no "нет __OAUTH_FILE__ — служба поднимется, а агент будет молчать"; fi
@@ -32,6 +35,34 @@ if [[ -s "${MAX_DIR}/.env" ]]; then
     no "MAX: нет ${MAX_DIR}/ca.pem — плагин не доверится API, и токен проверить нечем"
   fi
 else echo "  — MAX: токена нет, канал выключен"; fi
+if [[ -s "${VK_DIR}/.env" ]]; then
+  V=$(envv VK_TOKEN "${VK_DIR}/.env"); G=$(envv VK_GROUP_ID "${VK_DIR}/.env")
+  if [[ -z "$V" || -z "$G" ]]; then
+    no "ВКонтакте: в ${VK_DIR}/.env нужны и VK_TOKEN, и VK_GROUP_ID"
+  else
+    R=$(curl -s --max-time 15 https://api.vk.com/method/groups.getById --data-urlencode "access_token=${V}" -d "v=5.199")
+    if grep -q '"error"' <<<"$R" || [[ -z "$R" ]]; then
+      no "ВКонтакте: ключ не отвечает — $(sed -n 's/.*"error_msg":"\([^"]*\)".*/\1/p' <<<"$R" | head -c 120)"
+    elif grep -q "\"id\":${G}[,}]" <<<"$R"; then
+      yes "ВКонтакте: ключ сообщества ${G} живой"
+    else
+      no "ВКонтакте: ключ живой, но он от другого сообщества — VK_GROUP_ID=${G} не совпадает"
+    fi
+    R=$(curl -s --max-time 15 https://api.vk.com/method/groups.getLongPollSettings --data-urlencode "access_token=${V}" -d "group_id=${G}" -d "v=5.199")
+    grep -q '"is_enabled":true' <<<"$R" && yes "ВКонтакте: Long Poll включён" \
+      || no "ВКонтакте: Long Poll выключен — Управление → Работа с API → Long Poll API → Включён"
+    grep -q '"message_new":1' <<<"$R" && yes "ВКонтакте: событие «Входящее сообщение» отмечено" \
+      || no "ВКонтакте: в Long Poll → Типы событий не отмечено «Входящее сообщение» — бот ничего не получит"
+    # Один отвечающий: Callback-сервер (Senler, конструктор) ответит параллельно с агентом.
+    R=$(curl -s --max-time 15 https://api.vk.com/method/groups.getCallbackServers --data-urlencode "access_token=${V}" -d "group_id=${G}" -d "v=5.199")
+    N=$(sed -n 's/.*"count":\([0-9]*\).*/\1/p' <<<"$R" | head -1)
+    if [[ "${N:-0}" -gt 0 ]]; then
+      hm "ВКонтакте: у сообщества ${N} Callback-сервер(а) — проверь, что там не стоит второй бот-ответчик (Senler, конструктор). Клиент получит два ответа"
+    else
+      yes "ВКонтакте: других ботов на Callback API нет"
+    fi
+  fi
+else echo "  — ВКонтакте: ключа нет, канал выключен"; fi
 
 echo "2. Служба"
 [[ "$(systemctl is-active ${SERVICE} 2>/dev/null)" == "active" ]] && yes "${SERVICE} active" || no "${SERVICE} не active"
@@ -59,9 +90,23 @@ if [[ -s "${MAX_DIR}/.env" ]]; then
   fi
 fi
 
+if [[ -s "${VK_DIR}/.env" ]]; then
+  pgrep -af "bun run --cwd /opt/channels-__SLUG__/vk" >/dev/null && yes "процесс канала ВК есть" || no "процесса канала ВК нет → restart"
+  [[ -s "${VK_DIR}/bot.pid" ]] && yes "bot.pid в ${VK_DIR}" || no "нет bot.pid в ${VK_DIR}"
+  PV=$(python3 -c "import json;print(json.load(open('${VK_DIR}/access.json')).get('dmPolicy','?'))" 2>/dev/null)
+  [[ "$PV" == "open" ]] && yes "ВКонтакте: dmPolicy=open — клиентов пускает" || no "ВКонтакте: dmPolicy=$PV — незнакомым бот молчит, нужен open"
+  L=$(ls -t /root/.cache/claude-cli-nodejs/-opt-__SLUG__/mcp-logs-plugin-vk-vk/* 2>/dev/null | head -1)
+  if [[ -n "$L" ]]; then
+    grep -q "not on the approved channels allowlist" "$L" && no "в MCP-логе ВК «not on the approved channels allowlist» — входящие выбрасываются" || yes "MCP-лог ВК без отказов allowlist"
+  fi
+fi
+
 echo "4. Права агента"
 if [[ -s /opt/__SLUG__/.claude/settings.json ]]; then
   grep -q "plugin_tg_tg__reply" /opt/__SLUG__/.claude/settings.json && yes "права на ответ в Telegram есть" || no "в .claude/settings.json нет mcp__plugin_tg_tg__reply — агент не сможет ответить"
+  if [[ -s "${VK_DIR}/.env" ]]; then
+    grep -q "plugin_vk_vk__reply" /opt/__SLUG__/.claude/settings.json && yes "права на ответ во ВКонтакте есть" || no "в .claude/settings.json нет mcp__plugin_vk_vk__reply — агент не сможет ответить во ВК"
+  fi
   grep -q "notify.py" /opt/__SLUG__/.claude/settings.json && yes "права на оповещение есть" || no "в правах нет notify.py — «передам» не дойдёт"
 else
   no "нет /opt/__SLUG__/.claude/settings.json — служба будет зелёной, а агент молча не ответит"
@@ -89,8 +134,35 @@ else
   fi
 fi
 
+echo "7. Голосовые"
+TR=/opt/__SLUG__/bin/transcribe.sh
+WPY=/opt/__SLUG__-whisper/venv/bin/python
+if [[ -x "$TR" ]]; then yes "команда расшифровки есть ($TR)"; else no "нет $TR или он не исполняемый — голосовые не расшифруются"; fi
+for pair in "TG:${TG_DIR}" "MAX:${MAX_DIR}" "VK:${VK_DIR}"; do
+  P="${pair%%:*}"; D="${pair#*:}"
+  [[ -s "${D}/.env" ]] || continue
+  C=$(envv "${P}_TRANSCRIBE_CMD" "${D}/.env")
+  if [[ -z "$C" ]]; then yes "${P}: своей команды в .env нет — start-channels.sh подставит transcribe.sh"
+  elif [[ -x "${C%% *}" ]]; then yes "${P}: ${P}_TRANSCRIBE_CMD=${C}"
+  else no "${P}: ${P}_TRANSCRIBE_CMD указывает на ${C%% *}, а такого файла нет"; fi
+done
+command -v ffmpeg >/dev/null && yes "ffmpeg есть" || no "нет ffmpeg — голосовые не перекодируются и не режутся: apt install -y ffmpeg"
+PR=$(bash "$TR" --probe 2>/dev/null)
+case "$PR" in
+  "speechkit 200") yes "SpeechKit отвечает (проверено на секунде синтезированного звука)" ;;
+  "speechkit 401") no "SpeechKit: 401 — ключ неверный или удалён. Новый API-ключ сервисного аккаунта с областью yc.ai.speechkitStt.execute" ;;
+  "speechkit 403") no "SpeechKit: 403 — у сервисного аккаунта нет роли ai.speechkit-stt.user в этом каталоге, или каталог не тот (YC_FOLDER_ID)" ;;
+  "speechkit 000") no "SpeechKit: нет ответа — сеть или DNS сервера" ;;
+  speechkit*) no "SpeechKit ответил: ${PR#speechkit } — смотри справочник «Голосовые»" ;;
+  no-ffmpeg) no "SpeechKit проверить нечем: нет ffmpeg" ;;
+  *)
+    if [[ -x "$WPY" ]]; then yes "SpeechKit не настроен, расшифровывает локальный whisper"
+    else hm "голосовые не расшифровываются: нет ни ключа SpeechKit (/root/.claude/channels/__SLUG__-yandex/.env, справочник «Голосовые»), ни локального whisper. Агент попросит написать текстом"; fi ;;
+esac
+[[ -x "$WPY" ]] && "$WPY" -c "import faster_whisper" 2>/dev/null && yes "запасной локальный whisper стоит"
+
 echo
-echo "Итого: ✅ $ok, ❌ $bad"
+echo "Итого: ✅ $ok, ❌ $bad, ⚠️ $warn"
 if [[ $bad -eq 0 ]]; then
   echo "Красных нет. «Работает» — только когда ещё и живой ответ в мессенджере получен."
 else

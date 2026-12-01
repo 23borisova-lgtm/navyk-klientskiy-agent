@@ -6,7 +6,10 @@
         [--answers otvety.json] [--city Пенза]
 
 --slug    короткое латинское имя: папка /opt/<slug>, служба <slug>-channels,
-          папки состояния /root/.claude/channels/<slug>-tg и так далее.
+          папки состояния /root/.claude/channels/<slug>-tg, -max, -vk, -yandex и так далее.
+
+В проект кладутся каналы tg, max и vk (включается тот, чей токен лежит на сервере),
+bin/transcribe.sh для голосовых и sheets/apps-script.gs для заявок в Google-таблицу.
 --biz     название бизнеса, как его знают клиенты.
 --owner   имя владельца в именительном; падежи считаются сами, можно задать
           --owner-r (кого) и --owner-d (кому).
@@ -31,6 +34,7 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parent.parent
 TEMPLATE = SKILL / "assets/template"
 CHANNELS = SKILL / "assets/channels"
+SHEETS = SKILL / "assets/sheets"
 TEXT_EXT = {".md", ".sh", ".py", ".json", ".service", ".timer", ".txt", ".mjs", ".tmpl", ""}
 
 
@@ -141,6 +145,10 @@ def main():
     # README каналов тоже с метками — иначе ученица скопирует команду с __MKT_NAME__
     for md in ch_out.glob("*.md"):
         md.write_text(fill(md.read_text(encoding="utf-8")), encoding="utf-8")
+
+    # --- заготовка для заявок в Google-таблицу (references/crm.md) ---
+    if SHEETS.exists():
+        shutil.copytree(SHEETS, out / "sheets", dirs_exist_ok=True)
 
     for extra in ("memory", "logs"):
         (out / extra).mkdir(exist_ok=True)

@@ -1,11 +1,23 @@
 #!/usr/bin/env bash
 # Первичная установка на чистом сервере. Запускается ОДИН раз, уже на сервере:
-#   bash /opt/__SLUG__/bin/install-server.sh
-# Дальше обновления идут через deploy.sh с компьютера.
+#   bash /opt/__SLUG__/bin/install-server.sh [--whisper | --no-whisper]
+# Дальше обновления идут через deploy.sh с компьютера. Повторный запуск безопасен —
+# например, после того как положили токены: он допишет в .env каналов команду расшифровки.
 #
-# Что делает: проверяет окружение, регистрирует канал-плагины из папки channels/,
-# создаёт папки состояния, ставит службу. Токены не трогает — их кладёт человек.
+# Что делает: проверяет окружение (и ставит ffmpeg для голосовых), регистрирует канал-плагины
+# из папки channels/ (tg, max, vk), создаёт папки состояния, ставит службу.
+# --whisper    — поставить запасную расшифровку на самом сервере (faster-whisper, ~1 ГБ диска);
+# --no-whisper — не ставить и не спрашивать. Без флага спросит, если запущен в терминале.
+# Токены и ключи не трогает — их кладёт человек.
 set -euo pipefail
+
+WHISPER_ASK=ask
+for arg in "$@"; do
+  case "$arg" in
+    --whisper) WHISPER_ASK=yes ;;
+    --no-whisper) WHISPER_ASK=no ;;
+  esac
+done
 
 SLUG="__SLUG__"
 MKT="__MKT_NAME__"
@@ -18,12 +30,14 @@ no()  { echo "  ❌ $*"; bad=$((bad+1)); }
 export PATH="/root/.bun/bin:$PATH"
 
 echo "1. Окружение — чего нет, ставлю сама"
-if ! command -v tmux >/dev/null || ! command -v python3 >/dev/null || ! command -v rsync >/dev/null; then
+if ! command -v tmux >/dev/null || ! command -v python3 >/dev/null || ! command -v rsync >/dev/null || ! command -v ffmpeg >/dev/null; then
   echo "   ставлю базовые пакеты…"
-  apt-get update -qq && apt-get install -y -qq curl git tmux python3 rsync >/dev/null 2>&1 || true
+  apt-get update -qq && apt-get install -y -qq curl git tmux python3 rsync ffmpeg >/dev/null 2>&1 || true
 fi
 command -v tmux >/dev/null && yes "tmux есть" || no "не поставился tmux: apt install -y tmux"
 command -v python3 >/dev/null && yes "python3 есть" || no "не поставился python3"
+# ffmpeg нужен расшифровке: перекодировать голосовое в ogg opus и резать длинное на куски.
+command -v ffmpeg >/dev/null && yes "ffmpeg есть (голосовые)" || no "не поставился ffmpeg: apt install -y ffmpeg"
 
 if ! command -v claude >/dev/null; then
   echo "   ставлю node и Claude Code (это 2–5 минут)…"
@@ -70,7 +84,7 @@ if [ -d "${WORKDIR}/channels" ]; then
     claude plugin marketplace add "/opt/channels-${SLUG}" >/dev/null 2>&1 \
       && yes "маркетплейс $MKT добавлен" || no "не смогла добавить маркетплейс — сделай вручную: claude plugin marketplace add /opt/channels-${SLUG}"
   fi
-  for p in tg max; do
+  for p in tg max vk; do
     [ -d "/opt/channels-${SLUG}/$p" ] || continue
     # Повторный запуск — нормальная ситуация: install при уже установленном вернёт 0,
     # а disable при уже выключенном вернёт 1. Поэтому смотрим не коды, а факт в списке.
@@ -87,20 +101,77 @@ else
 fi
 
 echo "4. Папки состояния и права доступа"
-for d in tg max notify crm unused; do
+for d in tg max vk notify crm yandex unused; do
   mkdir -p "/root/.claude/channels/${SLUG}-${d}" && chmod 700 "/root/.claude/channels/${SLUG}-${d}"
 done
 # Политика доступа: по умолчанию канал пускает только владельца, и клиент получил бы
 # «передайте владельцу код» вместо ответа. Для клиентского бота нужен open.
-for d in tg max; do
+# У ВК беседы лежат в "chats" (peer_id 2000000000+), у Telegram и MAX — в "groups".
+for d in tg max vk; do
   A="/root/.claude/channels/${SLUG}-${d}/access.json"
+  K=groups; [ "$d" = vk ] && K=chats
   if [ ! -f "$A" ]; then
-    printf '{\n  "dmPolicy": "open",\n  "allowFrom": [],\n  "groups": {}\n}\n' > "$A"
+    printf '{\n  "dmPolicy": "open",\n  "allowFrom": [],\n  "%s": {}\n}\n' "$K" > "$A"
     chmod 600 "$A"
   fi
 done
 yes "папки состояния созданы, access.json с политикой open — бот пускает клиентов"
 yes "токены кладёшь ты: клиентский бот, бот оповещений (см. справочник «Каналы»)"
+
+echo "4а. Голосовые"
+TR="${WORKDIR}/bin/transcribe.sh"
+chmod +x "$TR" "${WORKDIR}/bin/whisper_local.py" 2>/dev/null || true
+# Команду расшифровки прописываем в .env тех каналов, где токен уже лежит. Своё значение
+# не перетираем. Канал без строки в .env всё равно получит её от start-channels.sh.
+for pair in tg:TG max:MAX vk:VK; do
+  d="${pair%%:*}"; P="${pair##*:}"
+  E="/root/.claude/channels/${SLUG}-${d}/.env"
+  [ -s "$E" ] || continue
+  if grep -q "^${P}_TRANSCRIBE_CMD=" "$E"; then
+    yes "${d}: ${P}_TRANSCRIBE_CMD уже задана"
+  else
+    [ -n "$(tail -c1 "$E")" ] && echo >> "$E"   # последняя строка без перевода — не склеить
+    printf '%s_TRANSCRIBE_CMD=%s\n' "$P" "$TR" >> "$E" && chmod 600 "$E"
+    yes "${d}: прописала ${P}_TRANSCRIBE_CMD=${TR}"
+  fi
+done
+if [ -s "/root/.claude/channels/${SLUG}-yandex/.env" ]; then
+  yes "ключ SpeechKit лежит (${SLUG}-yandex/.env) — живую проверку делает check.sh"
+else
+  echo "  — SpeechKit не настроен: ключ кладётся в /root/.claude/channels/${SLUG}-yandex/.env (справочник «Голосовые»)"
+fi
+WVENV="/opt/${SLUG}-whisper/venv"
+if [ "$WHISPER_ASK" = ask ]; then
+  if [ -x "${WVENV}/bin/python" ]; then
+    WHISPER_ASK=yes
+  elif [ -t 0 ]; then
+    read -r -p "   Поставить запасную расшифровку на сервер (faster-whisper, ~1 ГБ диска, ~1 ГБ памяти)? [y/N] " A_W || A_W=n
+    case "$A_W" in [yYдД]*) WHISPER_ASK=yes ;; *) WHISPER_ASK=no ;; esac
+  else
+    WHISPER_ASK=no
+  fi
+fi
+if [ "$WHISPER_ASK" = yes ]; then
+  # venv лежит не в /opt/${SLUG}: deploy.sh делает rsync --delete и снёс бы его при выкате.
+  if [ ! -x "${WVENV}/bin/python" ]; then
+    echo "   ставлю faster-whisper (3–10 минут)…"
+    apt-get install -y -qq python3-venv >/dev/null 2>&1 || true
+    mkdir -p "/opt/${SLUG}-whisper"
+    python3 -m venv "$WVENV" >/dev/null 2>&1 || true
+  fi
+  if [ -x "${WVENV}/bin/pip" ]; then
+    "${WVENV}/bin/pip" install -q --upgrade pip >/dev/null 2>&1 || true
+    "${WVENV}/bin/pip" install -q faster-whisper >/dev/null 2>&1 || true
+  fi
+  # Модель качаем сразу: иначе первое голосовое клиента ждало бы загрузки 500 МБ.
+  if "${WVENV}/bin/python" -c "from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8')" >/dev/null 2>&1; then
+    yes "локальный whisper готов (${WVENV}, модель small int8)"
+  else
+    no "faster-whisper не встал: ${WVENV}/bin/pip install faster-whisper — и смотри, хватает ли памяти и диска"
+  fi
+else
+  echo "  — локальный whisper не ставлю (поставить потом: install-server.sh --whisper)"
+fi
 
 echo "5. Служба"
 if [ -f "${WORKDIR}/systemd/${SLUG}-channels.service" ]; then

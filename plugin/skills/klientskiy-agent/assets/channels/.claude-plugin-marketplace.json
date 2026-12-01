@@ -4,6 +4,7 @@
   "metadata": { "description": "Канал-плагины для клиентского агента" },
   "plugins": [
     { "name": "tg", "source": "./tg", "description": "Канал Telegram с политикой open — бот отвечает незнакомым людям." },
-    { "name": "max", "source": "./max", "description": "Канал MAX с политикой open." }
+    { "name": "max", "source": "./max", "description": "Канал MAX с политикой open." },
+    { "name": "vk", "source": "./vk", "description": "Канал ВКонтакте (сообщения сообщества) с политикой open." }
   ]
 }

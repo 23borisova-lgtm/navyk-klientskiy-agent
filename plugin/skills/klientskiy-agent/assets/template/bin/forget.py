@@ -89,7 +89,7 @@ def main():
             planned.append(lambda: cl.write_text("".join(keep), encoding="utf-8"))
 
     # 4. вложения в inbox каналов
-    for ch in ("tg", "max"):
+    for ch in ("tg", "max", "vk"):
         inbox = STATE / f"{SLUG}-{ch}" / "inbox"
         if not inbox.is_dir():
             continue
