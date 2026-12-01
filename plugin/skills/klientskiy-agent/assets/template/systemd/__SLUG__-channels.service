@@ -1,5 +1,5 @@
 [Unit]
-Description=Помощник __BIZ__ CCC - Claude Code Channels в Telegram и MAX (клиенты)
+Description=Помощник __BIZ__ CCC - Claude Code Channels в Telegram, MAX и ВКонтакте (клиенты)
 After=network-online.target
 Wants=network-online.target
 

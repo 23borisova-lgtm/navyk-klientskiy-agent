@@ -17,7 +17,10 @@
 
     CRM_KIND=webhook          любая CRM, Google-таблица через Apps Script, amoCRM, Битрикс
       CRM_WEBHOOK_URL=https://...
-      CRM_WEBHOOK_SECRET=       необязательно: уходит заголовком X-Lead-Secret
+      CRM_WEBHOOK_SECRET=       уходит заголовком X-Lead-Secret И полем "secret" в JSON:
+                                Apps Script заголовков запроса не видит, только тело.
+                                Ответ {"ok": false, ...} считается отказом (Apps Script
+                                всегда отвечает 200, ошибку видно только в теле).
 
     CRM_KIND=file             никуда не ходим, пишем в файл (значение по умолчанию)
       CRM_FILE=/opt/__SLUG__/memory/lidy.jsonl
@@ -160,12 +163,23 @@ def to_webhook(env, lead):
     if not url:
         return None, "в настройках нет CRM_WEBHOOK_URL"
     headers = {}
+    payload = dict(lead)
     secret = env.get("CRM_WEBHOOK_SECRET", "").strip()
     if secret:
         headers["X-Lead-Secret"] = secret
-    _, errm = post(url, lead, headers, "вебхук")
+        # Google Apps Script (doPost) не видит заголовков запроса — только тело.
+        # Поэтому секрет дублируем полем: таблица проверит его сама.
+        payload["secret"] = secret
+    res, errm = post(url, payload, headers, "вебхук")
     if errm:
         return None, errm
+    # Apps Script на любую ошибку всё равно отвечает 200 — отказ видно только в теле.
+    if isinstance(res, dict) and res.get("ok") is False:
+        return None, f"вебхук отказал: {str(res.get('error') or 'без причины')[:200]}"
+    # Наш apps-script.gs всегда отвечает {"ok": ...}. Нет такого поля — значит, ответил не он:
+    # чаще всего Google показал страницу входа, потому что доступ развёртывания не «Все».
+    if "script.google" in url and not (isinstance(res, dict) and "ok" in res):
+        return None, "Apps Script ответил не JSON — доступ развёртывания должен быть «Все», адрес — …/exec"
     return "вебхук принял", None
 
 

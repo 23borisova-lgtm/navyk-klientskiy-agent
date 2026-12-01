@@ -1,0 +1,6 @@
+{
+  "name": "vk",
+  "description": "Канал ВКонтакте для Claude Code — личные сообщения и беседы сообщества через Bots Long Poll, политика open для клиентского бота, вложения и авторасшифровка голосовых. Настройка: ~/.claude/channels/vk/.env и access.json.",
+  "version": "0.2.0",
+  "keywords": ["vk", "vkontakte", "messaging", "channel", "mcp"]
+}

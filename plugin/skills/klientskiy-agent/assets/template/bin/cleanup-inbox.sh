@@ -7,7 +7,7 @@ set -euo pipefail
 DAYS="${1:-${INBOX_KEEP_DAYS:-90}}"
 SLUG="__SLUG__"
 total=0
-for ch in tg max; do
+for ch in tg max vk; do
   D="/root/.claude/channels/${SLUG}-${ch}/inbox"
   [ -d "$D" ] || continue
   n=$(find "$D" -type f -mtime "+${DAYS}" | wc -l | tr -d ' ')
