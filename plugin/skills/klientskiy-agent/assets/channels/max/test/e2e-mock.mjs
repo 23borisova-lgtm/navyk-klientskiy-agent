@@ -132,6 +132,8 @@ const ENV = {
   MAX_TRANSCRIBE_CMD: `"${process.execPath}" -e "setTimeout(()=>console.log('Купи хлеба и позвони Кате'),300)"`,
   MAX_TRANSCRIBE_NOTICE_AFTER_SEC: '0',
   MAX_POLL_TIMEOUT: '1',
+  // отправка файлов разрешена только из этих папок (как в start-channels.sh)
+  MAX_SEND_DIRS: TMP,
 }
 let stderr = ''
 const transport = new StdioClientTransport({ command: RUNTIME, args: [SERVER], env: ENV, cwd: PLUGIN, stderr: 'pipe' })
